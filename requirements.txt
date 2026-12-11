@@ -1,1 +1,3 @@
-tabulate
+# NetRecon uses only the Python standard library (Python 3.8+).
+# External tools (nmap, rustscan, smbclient, searchsploit) are checked at start-up and
+# can be installed for you: see --check-tools / --auto-install.

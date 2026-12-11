@@ -1,73 +1,79 @@
-# netrecon.py
+# NetRecon
 
-Practical enumeration tool for lab / CTF use (HTB, THM, VulnHub, your own authorized
-scope). Only run this against hosts you own or are explicitly authorized to test.
+Verified network enumeration for **authorized** targets only (your own lab, HTB/THM/VulnHub, or a
+written pentest scope). It orchestrates RustScan and nmap, then *checks its own results* before
+reporting them.
 
-## What it does
+```
+    _   __     __  ____
+   / | / /__  / /_/ __ \___  _________  ____
+  /  |/ / _ \/ __/ /_/ / _ \/ ___/ __ \/ __ \
+ / /|  /  __/ /_/ _, _/  __/ /__/ /_/ / / / /
+/_/ |_/\___/\__/_/ |_|\___/\___/\____/_/ /_/
+```
 
-1. **RustScan** — fast full TCP port discovery (1–65535). Falls back to `nmap -p-`
-   if RustScan isn't installed.
-2. **Nmap `-sV -sC`** on the discovered ports — service/version identification and
-   banner grabbing via the default NSE script set (includes `ftp-anon`,
-   `smb-enum-shares`, `http-title`, `ssl-cert`, etc.).
-3. **Nmap `-sU -sV`** on the top N UDP ports (configurable; full UDP range is
-   usually impractical time-wise).
-4. Parses both XML results into one unified table: protocol, port, state,
-   service, product/version/banner.
-5. Flags:
-   - Anonymous FTP login (`ftp-anon`)
-   - SMB guest/anonymous share or user enumeration
-   - SMB signing not required (relay risk)
-   - Any other script output containing `VULNERABLE`, or `smb-vuln-*` / `ssl-*` hits
-6. Prints a summary (open port count, service count, findings) and saves
-   `report.csv`, `report.json`, and the raw `tcp_scan.xml` / `udp_scan.xml`.
+## How it works
 
-## Requirements
+| Stage | What happens |
+|---|---|
+| Tool check | Verifies nmap / rustscan / smbclient / searchsploit; offers to install anything missing (package manager, GitHub release binary, cargo). |
+| Discovery | RustScan full-range TCP sweep (falls back to `nmap -p-`), **cross-checked** with an nmap top-1000 scan so a flaky sweep can't silently miss ports. |
+| Verification | Every discovered port gets a real TCP connect. Ports that don't answer are dropped and counted in the summary. |
+| Fingerprint | `nmap -sV -sC` on verified ports, plus UDP top-N when run as root. UDP `open\|filtered` is **not** counted as open. |
+| Service scripts | A second nmap pass runs NSE scripts chosen from the services actually found (SMB, FTP, TLS, HTTP, SNMP, RDP, Redis, NFS, VNC, ...). |
+| Active checks | Anonymous FTP (real login), SMB null session (`smbclient -N`), HTTP title/server probe. nmap + independent check = **confirmed**; nmap claims something a direct check can't reproduce = **unconfirmed**. |
+| Findings | Strict parsing (no `NOT VULNERABLE` or `Anonymous access: <none>` false positives); each finding has a severity and a confidence. |
+| Reports | Console summary, `summary.md`, `report.json`, `ports.csv`, `findings.csv`, raw nmap XML. |
 
-- `nmap` (required) — must be in PATH
-- `rustscan` (optional, recommended) — https://github.com/RustScan/RustScan
-- Python 3.8+
-- `pip install -r requirements.txt` (just `tabulate`, for a nicer table; script
-  still works without it)
+Confidence levels: **confirmed** (independent proof) / **probable** (single source) /
+**unconfirmed** (ambiguous or not reproducible) / **lead** (reference for manual verification).
+
+## Install & run
+
+No Python dependencies (standard library only, Python 3.8+).
+
+```bash
+python3 netrecon.py --check-tools            # what's installed / missing
+python3 netrecon.py -t 10.10.10.10           # prompts to install missing tools, then scans
+sudo python3 netrecon.py -t 10.10.10.10      # root adds UDP scanning and SYN scans
+```
 
 ## Usage
 
 ```bash
-# Basic run, all defaults
-python3 netrecon.py -t 10.10.10.10
-
-# Custom output folder and UDP top-port count
 python3 netrecon.py -t 10.10.10.10 -o results/ --udp-top 200
-
-# No rustscan installed / don't want to use it
-python3 netrecon.py -t 10.10.10.10 --skip-rustscan
-
-# Skip UDP entirely (faster, TCP-only labs)
-python3 netrecon.py -t 10.10.10.10 --skip-udp
-
-# Limit the discovery range (faster on labs where you know the range is small)
-python3 netrecon.py -t 10.10.10.10 --ports 1-10000
+python3 netrecon.py -t 10.10.10.0/24 --max-hosts 32          # CIDR: host discovery first
+python3 netrecon.py -iL targets.txt                          # one IP / host / CIDR per line
+python3 netrecon.py -t host --skip-rustscan --skip-udp
+python3 netrecon.py -t host --vuln --searchsploit            # nmap 'vuln' scripts + exploit-db references
+python3 netrecon.py -t host --auto-install -y                # unattended: install tools, confirm authorization
 ```
+
+| Option | Purpose |
+|---|---|
+| `-t`, `-iL` | Targets: IP, hostname, CIDR (repeatable), or a file |
+| `--ports` | TCP range for discovery (default 1-65535) |
+| `--udp-top N` | Top UDP ports (default 100, needs root) |
+| `--skip-rustscan` / `--skip-udp` / `--no-crosscheck` | Skip stages |
+| `--vuln` | Add nmap `vuln` category scripts (intrusive, opt-in) |
+| `--searchsploit` | Public exploit references as `lead` findings (never auto-verified) |
+| `--check-tools`, `--auto-install`, `--no-install` | Tool management |
+| `-y` | Confirm authorization non-interactively (otherwise you are asked) |
 
 ## Output
 
 ```
-recon_10.10.10.10_20261209_120000/
-├── rustscan_raw.txt     # raw rustscan output (or discovery.xml if fallback used)
-├── tcp_scan.xml         # full nmap TCP XML (for re-parsing / Metasploit import)
-├── udp_scan.xml         # full nmap UDP XML
-├── report.csv           # flat port/service table
-└── report.json          # full structured data incl. script output + findings
+recon_<target>_<timestamp>/
+├── summary.md          # validated summary: stats, services, findings, next steps, commands run
+├── report.json         # everything, structured (ports, findings, evidence, commands)
+├── ports.csv
+├── findings.csv
+├── tcp_scan.xml  udp_scan.xml  followup_scripts.xml  crosscheck_top1000.xml  rustscan_raw.txt
 ```
 
-## Notes / tuning
+## Notes
 
-- Full UDP scanning (`-p- -sU`) can take hours; `--udp-top` defaults to 100,
-  raise it if you have time or lower it for speed.
-- `-Pn` is used throughout to skip host discovery (assumes the host is up —
-  typical for lab environments behind VPNs where ICMP may be filtered).
-- SMB/FTP checks rely entirely on nmap's default scripts; for deeper SMB
-  enumeration (shares content, RID cycling, etc.) follow up manually with
-  `smbclient`, `enum4linux-ng`, or `crackmapexec`.
-- Feel free to extend `check_extra_scripts()` with more script IDs you
-  commonly see flagged in your labs (e.g., `http-vuln-*`, `rdp-vuln-*`).
+- Only scan systems you own or are explicitly authorized to test.
+- `-Pn` is used throughout (lab hosts often filter ICMP).
+- Deeper SMB/LDAP/SNMP work is intentionally left to follow-up tools; the summary suggests which.
+- Full UDP (`-p-`) is impractical; raise `--udp-top` only if you have the time.
